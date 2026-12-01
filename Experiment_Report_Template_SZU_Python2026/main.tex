@@ -48,7 +48,7 @@
 \begin{titlepage}
     \centering
     \vspace*{2cm}
-    \Huge{\textbf{深 \ 圳 \ 大 \ 学 \ 实 \ 验  \ 报 \ 告}}\\[1.5cm]
+    \Huge{\textbf{深 \ 圳 \ 大 \ 学 \ 实 \ 验 \ 报 告}}\\[1.5cm]
 
     {\Large\textbf{课程名称}\quad\underline{\makebox[8cm][c]{Python程序设计}}}\\[0.5cm]
 {\Large
@@ -89,32 +89,42 @@
 \section{Objectives 实验目标}
 
 本实验在纯 NumPy 环境下完成，不安装 PyTorch、不联网下载模型、也不进行参数训练。
-依据课程提供的已训练权重，复现 OpenCLIP ViT-B/32 图像编码器的前向计算：输入一批
-经过预处理的图片，输出每张图一行 512 维、长度归一化的特征向量，并与独立的 FP32
-参考结果在数值上对齐。完成后的编码器将作为后续图文匹配 CLIP 大作业的图像塔复用。
-此外，配套完成 12 道 NumPy 练习题，巩固数组形状、矩阵运算、汇总与广播等基础操作。
+依据课程提供的已训练权重，复现 OpenCLIP ViT-B/32 图像编码器的前向计算：输入图像经
+预处理后输出每张图一行 512 维、长度归一化的特征向量，并与独立的 FP32 参考逐阶段
+在数值上对齐。完成后的编码器将作为后续图文匹配 CLIP 大作业的图像塔复用。此外，
+配套完成 12 道 NumPy 练习题，巩固数组形状、矩阵运算、汇总与广播等基础操作。
 
-模型固定配置为：输入图像 224$\times$224，patch 大小 32，共 7$\times$7=49 个 patch；
-特征宽度 768，12 个注意力头，头维 64，12 层 Transformer Block，MLP 中间宽度 3072，
-最终输出维度 512。
+\subsection*{数据规模}
+
+本实验涉及的数据分为四类，规模如下（均为实测）：\textbf{输入图片}10 张，原始分辨率
+9 张为 512$\times$268、1 张为 512$\times$374，预处理后统一为 224$\times$224，单张
+150{,}528 个 float32，全批共 1{,}505{,}280 个数；\textbf{模型权重}152 个张量，参数
+总量 87{,}849{,}216（约 87.85 M），float32 占 311.3 MiB（326 MB）；\textbf{中间张量}
+每样本 49 个 patch、每 patch 3072 维（$7\times7\times32\times32$），拼接 CLS 后
+50 个 token、宽 768，即 38{,}400 个数，12 层 Block 保持该形状不变；\textbf{参考与输出}
+参考文件含 ids 与 6 个阶段张量共 7 个条目，覆盖全部 10 个样本，最终输出
+10$\times$512 = 5{,}120 个数。
+
+模型固定配置：输入 224$\times$224，patch 32，特征宽度 768，12 头，头维 64，12 层，
+MLP 宽度 3072，输出 512 维，激活为精确 GELU（erf 版本），归一化 $\epsilon=10^{-5}$。
 
 % Experiment Process
 \section{Overview 方法概述}
 整体流程为“切 patch $\rightarrow$ 嵌入编码 $\rightarrow$ 逐层 Transformer 加工
 $\rightarrow$ 取 CLS 输出”，如图~\ref{fig:vit-arch} 所示：
 \begin{enumerate}
-    \item[Spot 1] 图像预处理：等比缩放后中心裁剪到 224$\times$224，按通道均值与方差
-    归一化，组织为 batch 数组 $[B,3,224,224]$；
-    \item[Spot 2] Patch 嵌入：切分为 7$\times$7=49 个 32$\times$32 方块并展平为 3072 维，
-    线性投影到 768 维；前置拼接可学习的 CLS 向量，加入位置编码，得到 $[B,50,768]$；
-    \item[Spot 3] Transformer 编码：经 pre-Norm 后通过 12 层 Block（多头注意力加 MLP，
+    \item[Spot 1] 图像预处理：按短边等比缩放到 224 长度、双三次插值，再中心裁剪
+    224$\times$224，按通道均值与标准差归一化，组织为 $[B,3,224,224]$；
+    \item[Spot 2] Patch 嵌入：切成 7$\times$7=49 个 32$\times$32 方块并按 C,H,W 展平为
+    3072 维，线性投影到 768 维；前置拼接可学习 CLS 向量，加位置编码，得 $[B,50,768]$；
+    \item[Spot 3] Transformer 编码：经 pre-Norm 后通过 12 层 Block（多头自注意力加 MLP，
     各带一条残差），取 CLS 行经后归一化、投影到 512 维并单位化，得到 $[B,512]$。
 \end{enumerate}
 
 % Figure
-\begin{figure}[t]
+\begin{figure}[H]
     \centering
-    \includegraphics[width=0.92\linewidth]{figs/vit_overview.png}
+    \includegraphics[width=0.78\linewidth]{figs/vit_overview.png}
     \caption{Vision Transformer 整体架构：patch 与位置编码输入 Transformer Encoder，
     最终由 CLS 向量输出特征表示}
     \label{fig:vit-arch}
@@ -122,24 +132,28 @@ $\rightarrow$ 取 CLS 输出”，如图~\ref{fig:vit-arch} 所示：
 
 % Implementation Details
 \section{Implementations 实现细节}
-本人贡献：在理解编码器接口与数据流的基础上，补全 \texttt{image\_encoder.py} 中
-TODO-02 至 TODO-06 的全部实现；完成 12 道 NumPy 练习题；整理 README 与本报告。
-课程提供的预处理、LayerNorm、精确 GELU、注意力 softmax 与单位化工具均未改动。
 
-如图~\ref{fig:vit-arch} 所示，关键实现分为三部分：
+本人贡献：负责 \texttt{image\_encoder.py} 中全部六组 TODO（TODO-01 至 TODO-06）的
+实现与核对——TODO-02 至 TODO-06 由本人从零编写；TODO-01 的 \texttt{patchify} 在起始
+代码中已有骨架，本人依据参考张量逐项核对分块顺序与展平顺序，确认输出的
+$[B,49,3072]$ 与参考完全一致（最大绝对误差 0.000e+00）。此外完成 12 道 NumPy
+练习题、编写仓库 README 与本次报告。课程提供的预处理、LayerNorm、精确 GELU、注意力
+softmax 与单位化工具均未改动。
+
+关键实现可分为三部分：
 \begin{enumerate}
-    \item[Part 1] Patch 化与嵌入：\texttt{patchify} 将 $[B,3,224,224]$ 重排为 7$\times$7
-    patch 网格并按 C,H,W 顺序展平为 $[B,49,3072]$；patch 投影无 bias，使用
-    \texttt{patch\_weight.T} 完成线性变换；前置拼接 CLS 后按行加入位置编码。
-    \item[Part 2] 多头注意力与 Block：\texttt{split\_heads} 把 768 维特征 reshape 为
-    $[B,N,12,64]$ 再 transpose 为 $[B,12,N,64]$；QK 分数除以 $\sqrt{64}$，softmax 后
-    加权 Value，再合并头并输出投影。Block 含两条残差：先加注意力输出，再经 Norm 2、
+    \item[Part 1] Patch 化与嵌入：\texttt{patchify} 将 $[B,3,224,224]$ 重排为
+    7$\times$7 patch 网格并按 C,H,W 展平为 $[B,49,3072]$；patch 投影无 bias，用
+    \texttt{patch\_weight.T} 完成线性变换；前置拼接 CLS 后按行加位置编码。
+    \item[Part 2] 多头注意力与 Block：\texttt{split\_heads} 把 768 维拆为
+    $[B,N,12,64]$ 再转为 $[B,12,N,64]$；QK 分数除以 $\sqrt{64}$，softmax 后加权
+    Value，然后合头并输出投影。Block 含两条残差：先加注意力输出，再经 Norm 2 与
     GELU 激活的 MLP 后加第二次残差。
-    \item[Part 3] 输出头：选取第 0 行 CLS，经 post-Norm 后投影到 512 维；
+    \item[Part 3] 输出头：取第 0 行 CLS，经 post-Norm 后投影到 512 维；
     \texttt{visual.proj} 已是 [输入, 输出] 布局，不再转置，最后由单位化函数归一化。
 \end{enumerate}
 
-权重方向约定：注意力与 MLP 线性权重按 [输出, 输入] 存储，矩阵乘时使用
+权重方向约定：注意力与 MLP 线性权重按 [输出, 输入] 存储，矩阵乘时用
 \texttt{weight.T}；最终投影矩阵除外。关键代码如下：
 
 \begin{verbatim}
@@ -151,11 +165,60 @@ x = x.transpose(0, 2, 1, 3)
 scores = q @ k.swapaxes(-1, -2) / np.sqrt(np.float32(self.head_dim))
 \end{verbatim}
 
+% Reproducibility
+\section{Reproducibility 复现说明}
+
+\textbf{运行环境}：Windows 10 Pro（10.0.22621），Anaconda 26.1.1 管理的 conda 环境
+\texttt{sam\_medical}，Python 3.10.20；依赖版本 numpy 2.2.6、Pillow 12.1.1、
+imageio 2.37.3、scipy 1.15.3（仅用于性能对照，不参与实现）。全部计算在 CPU 上完成，
+单进程运行，无 GPU 依赖。
+
+\textbf{安装}：进入环境后执行
+\texttt{python -m pip install -r requirements.txt}。
+仓库内的 \texttt{requirements.txt} 已声明 numpy、Pillow、imageio 三项依赖。
+
+\textbf{课程资源放回}：以下大文件不纳入 Git 仓库，需从课程附件自行放回原位后方可运行：
+\texttt{weights/image\_encoder.npz}（326 MB，模型权重）与
+\texttt{assets/reference\_outputs.npz}（7.6 MB，各阶段参考张量，仅供 \texttt{check.py}
+比对，绝不作编码器输入）。
+
+\textbf{运行命令}：在项目根目录依次执行
+\texttt{python check.py --stage all}（分阶段校验，实测 10.48 s）与
+\texttt{python run.py --output output\_tokens.npz}（对 10 张图推理，实测 7.03 s）。
+两步均在无缓存的冷启动下计时，各执行一次。
+
+\textbf{版本敏感性}：Pillow 的 BICUBIC 实现随构建版本变化，直接影响预处理结果。
+实测本机 base 环境（Pillow 12.0.0）的 \texttt{preprocess} 阶段最大绝对误差为
+4.124e-01、10 张图全部超差；而 Pillow 12.1.1、12.3.0、13.0.0 三个版本该阶段误差均为
+0.000e+00，与参考完全一致。因此本实验固定使用 Pillow$\geq$12.1 的环境，这也是更换
+运行环境的唯一原因。
+
 \section{Results 结果}
 
-\texttt{check.py} 将实现结果与独立 FP32 参考逐阶段比对，检查形状、float32 类型、
-有限值，并按阶段使用绝对误差容忍（atol）与相对误差 rtol=2e-4。八个阶段全部通过，
-实测误差如表~\ref{tab:errors}。
+\texttt{check.py} 与独立 FP32 参考逐阶段比对，检查形状、float32 类型、有限值，
+并按阶段使用绝对容忍（atol，输出层 2e-05，其余 2e-4 至 2e-06）与相对误差
+rtol=2e-4。八个阶段全部通过，终端输出如下（为排版省略了 \texttt{mean\_abs} 与阈值列，
+数值本身未改动）：
+
+\begin{verbatim}
+$ python check.py --stage all
+assets       PASS: 152 matching visual tensors and ten image/reference pairs
+preprocess   PASS shape=(10,3,224,224)  max_abs=0.000e+00
+patches      PASS shape=(2,49,3072)     max_abs=0.000e+00
+tokens       PASS shape=(2,50,768)      max_abs=4.005e-05
+block0       PASS shape=(2,50,768)      max_abs=7.063e-06
+last_tokens  PASS shape=(2,50,768)      max_abs=4.768e-05
+output       PASS shape=(10,512)        max_abs=5.439e-07
+batch        PASS shape=(3,512)         max_abs=4.619e-07
+Requested numerical checks passed. The reference file is never an encoder input.
+
+$ python run.py --output output_tokens.npz
+Saved (10, 512) to output_tokens.npz
+\end{verbatim}
+
+各阶段完整误差与容忍度见表~\ref{tab:errors}，二者相差 1$\sim$2 个数量级的关系见
+图~\ref{fig:err-bar}：所有实测误差都远低于对应阈值，最紧的阶段（\texttt{last\_tokens}）
+仍有约 4 倍余量。
 
 \begin{table}[H]
     \centering
@@ -168,42 +231,73 @@ scores = q @ k.swapaxes(-1, -2) / np.sqrt(np.float32(self.head_dim))
         tokens       & (2, 50, 768)      & 4.005e-05 & 1.289e-06 & 2e-4 \\
         block0       & (2, 50, 768)      & 7.063e-06 & 3.250e-07 & 2e-4 \\
         last\_tokens & (2, 50, 768)      & 4.768e-05 & 2.696e-06 & 2e-4 \\
-        output       & (10, 512)         & 5.439e-07 & 8.311e-08 & 2e-5 \\
+        output       & (10, 512)         & 5.439e-07 & 8.334e-08 & 2e-5 \\
         batch        & (3, 512)          & 4.619e-07 & 7.632e-08 & 2e-5 \\
         \hline
     \end{tabular}
-    \caption{分阶段数值比对误差}
+    \caption{分阶段数值比对误差（conda 环境 sam\_medical 实测）}
     \label{tab:errors}
 \end{table}
 
-batch 阶段故意打乱图片顺序并重复输入图片，输出仍与参考一致，说明结果来自真实前向
-计算，而非写死参考行。\texttt{run.py} 对 10 张图输出形状 (10, 512) 的 float32 向量，
-每行长度均为 1。
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.80\linewidth]{figs/errors_by_stage.png}
+    \caption{各阶段最大绝对误差（深色）与容忍阈值（浅色）的对数对比。
+    preprocess 与 patches 阶段误差为严格的 0，按 1e-8 下限绘制}
+    \label{fig:err-bar}
+\end{figure}
+
+\texttt{run.py} 的实测输出还提供三项自证：输出数组形状 (10, 512)、dtype float32；
+每行 L2 范数均为 1.000000，最大偏离 5.96e-08；特征分量范围
+$[-0.1847,\ 0.1962]$，均值 0.0025；10 张图两两余弦相似度落在 $[0.4624,\ 0.6739]$，
+明显小于 1，说明不同图片得到可区分的特征而非同一向量。\texttt{batch} 阶段还故意
+打乱图片顺序并重复输入，输出仍与参考逐行一致，排除了写死参考行的可能。
 
 \section{Discussion 讨论}
 
 \subsection{一个形状变化：注意力分头与合头}
 多头注意力需要把 768 维特征平均拆给 12 个头。\texttt{split\_heads} 先 reshape 为
 $[B,N,12,64]$，再 \texttt{transpose(0,2,1,3)} 得到 $[B,12,N,64]$；计算完成后按逆
-操作转回 $[B,N,12,64]$，再 reshape 合并为 $[B,N,768]$。拆分与合并须保证每个头拿到
-连续的 64 维切片，且 token 顺序在前后保持不变。
+操作转回 $[B,N,12,64]$，再 reshape 合并为 $[B,N,768]$。考虑到 NumPy 的 reshape 是
+按行优先连续切分，前 64 个数属于第 0 个头、接着 64 个属于第 1 个头，因此
+reshape 与 transpose 的组合恰好对应“每个头占一段连续特征”的权重布局；只要交换
+这两步的顺序，头与特征维度的对应关系就会错位，误差会立刻超阈值。
 
-\subsection{一个修复的 Bug：transpose 不接受负索引}
-计算 QK 分数时最初写成 \texttt{k.transpose(-1,-2)} 只交换最后两轴，在 block0 阶段
-报错 “axes don't match array”。原因是 NumPy 的 \texttt{transpose} 位置参数只接受
-非负轴序号，负索引不会被解析为“倒数第几个轴”。改用
-\texttt{k.swapaxes(-1,-2)} 后问题解决：\texttt{swapaxes} 支持负轴，且只交换最后两轴，
-保留 batch 与头的分组，分数形状正确得到 $[B,H,N,N]$。
+\subsection{一个修复的 Bug：transpose 的轴数必须等于维数}
+计算 QK 分数时最初写成 \texttt{k.transpose(-1, -2)}，意图只交换最后两轴，在
+\texttt{block0} 阶段报错 \texttt{ValueError: axes don't match array}。原因是当时的
+\texttt{k} 是四维张量 $[B,H,N,64]$，而 \texttt{np.transpose} 一旦显式传入轴参数，
+要求给出的轴个数与数组维数完全相等（不传参数时才默认逆序）。这里只给了 2 个轴，
+与 4 维不匹配，于是报错。该错误与“负号是否被接受”无关——\texttt{np.transpose}
+对二维数组写 \texttt{(-2,-1)} 完全合法，负轴本身是被支持的。
 
-\subsection{不足与改进}
-课程提供的 GELU 采用逐值循环调用 \texttt{math.erf}，在批量较大时速度有限；本作业
-图片规模较小，精度与速度均可接受，后续可向量化该激活函数以提升效率。
+正确写法有两种：\texttt{k.transpose(0,1,3,2)}（写全四个轴），或
+\texttt{k.swapaxes(-1,-2)}（只交换指定的两轴、其余保持不变）。我采用了后者，因为
+它不必显式列出 batch 与头两个轴，日后修改张量维度时更不容易出错。这个错误的本质是
+“参数个数必须匹配维数”，而不是“写法是否允许负数”。
+
+\subsection{局限与改进}
+\begin{itemize}
+  \item GELU 仍是逐标量 Python 循环调用 \texttt{math.erf}。实测单次激活
+  （$1\times50\times3072$ 共 153{,}600 个元素）耗时 36.51 ms，改用
+  \texttt{scipy.special.erf} 向量化后降至 2.91 ms，加速 12.5 倍，两者数值最大差异
+  仅 2.4e-07，远低于阈值；12 层累计可由约 438 ms 降至约 35 ms，占单图 7.03 s 的比例
+  从约 6\% 降到不足 1\%。
+  \item 实现沿用了逐层 Python 循环，Batch 增大时内存随 $B$ 线性增长，没有分块或
+  按层前向的流式处理，因此不适合大 batch 推理。
+  \item 只验证了前向一致性，未覆盖反向传播，也未与 float64 计算对照来分离误差来源；
+  现有误差是否全部来自 float32 累加，尚无直接证据。
+  \item 测试集只有 10 张同源图片，未评估分布外图像与更极端的尺寸比例，结论的
+  泛化范围有限。
+  \item 环境对 Pillow 版本敏感（见第 4 节），说明复现必须锁定依赖版本，而不能只写
+  一个宽泛的版本区间。
+\end{itemize}
 
 \subsection{所用协助}
 实现参考了课程讲义与 \texttt{PPT-CODE-MAP.txt} 的代码—公式对照、
-\texttt{transformer\_steps.py} 微型示范、\texttt{helpers.py} 数值工具，以及 NumPy
-官方文档；报错定位与形状核对借助 AI 编程助手辅助排查，最终代码、校验结论与练习结果
-均由本人在本地运行确认。
+\texttt{transformer\_steps.py} 的微型示范、\texttt{helpers.py} 的数值工具以及 NumPy
+官方文档；报错定位、形状核对与环境版本排查借助 AI 编程助手辅助完成，最终代码、
+校验结论与练习结果均由本人在本机环境运行确认。
 
 \newpage
 
